@@ -170,10 +170,10 @@ class TestDiffParser:
         """The unidiff parser converts a file without leaving it to the manual parser."""
         parser = DiffParser()
 
-        result = parser._parse_with_unidiff(diff_content)
+        converted_files = parser._parse_with_unidiff(diff_content)
 
-        assert len(result) == 1
-        assert result[0].file_info.is_renamed_file is expected_renamed
+        assert len(converted_files) == 1
+        assert converted_files[0].file_info.is_renamed_file is expected_renamed
 
     def test_parse_multi_hunk_diff(self):
         """Test parsing a diff with multiple hunks."""
