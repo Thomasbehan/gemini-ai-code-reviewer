@@ -6,7 +6,7 @@ import json
 from unittest.mock import Mock, patch
 
 import pytest
-from google.genai import types
+from google.genai import errors, types
 
 from gemini_reviewer.config import GeminiConfig
 from gemini_reviewer.gemini_client import (
@@ -92,7 +92,12 @@ class TestGeminiClient:
 
         client = GeminiClient(valid_config)
 
-        mock_genai.Client.assert_called_once_with(api_key=valid_config.api_key)
+        mock_genai.Client.assert_called_once()
+        arguments = mock_genai.Client.call_args.kwargs
+        assert arguments["api_key"] == valid_config.api_key
+        assert arguments["http_options"].timeout == 600_000
+        assert arguments["http_options"].retry_options.attempts == 5
+        assert arguments["http_options"].retry_options.http_status_codes == [503]
         assert client.config == valid_config
 
     @patch("gemini_reviewer.gemini_client.genai")
@@ -755,16 +760,19 @@ class TestGeminiClientAdvanced:
         # A filtered response yields an empty review, never the filtered text
         assert result == "[]"
 
+    @staticmethod
+    def _response(parts, finish_reason):
+        """A response as the SDK builds it, so text, candidates and finish reasons behave as in production."""
+        return types.GenerateContentResponse(
+            candidates=[types.Candidate(content=types.Content(parts=parts), finish_reason=finish_reason)]
+        )
+
     @patch("gemini_reviewer.gemini_client.genai")
     @pytest.mark.parametrize("finish_reason", [types.FinishReason.SAFETY, types.FinishReason.RECITATION])
     def test_generate_content_filtered_finish_reason_enum(self, mock_genai, finish_reason, valid_config):
         """The SDK reports finish reasons as an enum; a filtered one yields an empty review."""
-        mock_candidate = Mock()
-        mock_candidate.finish_reason = finish_reason
-        mock_response = Mock()
-        mock_response.text = '[{"lineNumber": 1, "reviewComment": "filtered"}]'
-        mock_response.candidates = [mock_candidate]
-        mock_genai.Client.return_value.models.generate_content.return_value = mock_response
+        filtered = self._response([types.Part(text='[{"lineNumber": 1, "reviewComment": "filtered"}]')], finish_reason)
+        mock_genai.Client.return_value.models.generate_content.return_value = filtered
 
         client = GeminiClient(valid_config)
 
@@ -773,25 +781,86 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_generate_content_truncated_finish_reason_keeps_partial_text(self, mock_genai, valid_config):
         """A MAX_TOKENS response passes its partial text on for the JSON recovery to handle."""
-        mock_candidate = Mock()
-        mock_candidate.finish_reason = types.FinishReason.MAX_TOKENS
-        mock_response = Mock()
-        mock_response.text = '[{"lineNumber": 1'
-        mock_response.candidates = [mock_candidate]
-        mock_genai.Client.return_value.models.generate_content.return_value = mock_response
+        truncated = self._response([types.Part(text='[{"lineNumber": 1')], types.FinishReason.MAX_TOKENS)
+        mock_genai.Client.return_value.models.generate_content.return_value = truncated
 
         client = GeminiClient(valid_config)
 
         assert client._generate_content_with_validation("Test prompt") == '[{"lineNumber": 1'
 
     @patch("gemini_reviewer.gemini_client.genai")
+    def test_generate_content_thinking_only_truncation_returns_empty_review(self, mock_genai, valid_config):
+        """A model that spends its whole budget thinking returns parts with no text: an empty review, not a crash."""
+        thinking_only = self._response([types.Part(thought_signature=b"signature")], types.FinishReason.MAX_TOKENS)
+        assert thinking_only.text is None
+        mock_genai.Client.return_value.models.generate_content.return_value = thinking_only
+
+        client = GeminiClient(valid_config)
+
+        assert client._generate_content_with_validation("Test prompt") == "[]"
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_generate_content_blocked_prompt_returns_empty_review_in_one_call(self, mock_genai, valid_config):
+        """A blocked prompt has no candidates and no text; it is not retried."""
+        blocked = types.GenerateContentResponse(
+            prompt_feedback=types.GenerateContentResponsePromptFeedback(block_reason="SAFETY")
+        )
+        assert blocked.text is None
+        generate_content = mock_genai.Client.return_value.models.generate_content
+        generate_content.return_value = blocked
+
+        client = GeminiClient(valid_config)
+
+        assert client._generate_content_with_validation("Test prompt") == "[]"
+        generate_content.assert_called_once()
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_test_connection_false_when_response_has_no_text(self, mock_genai, valid_config):
+        """The connection test reports failure, without raising, when the response carries no text."""
+        mock_genai.Client.return_value.models.generate_content.return_value = types.GenerateContentResponse()
+
+        client = GeminiClient(valid_config)
+
+        assert client.test_connection() is False
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    @pytest.mark.parametrize(
+        ("code", "status", "expected_error", "expected_message"),
+        [
+            (429, "RESOURCE_EXHAUSTED", GeminiClientError, "API rate limit exceeded"),
+            (404, "NOT_FOUND", ModelNotAvailableError, "not available"),
+            (503, "UNAVAILABLE", GeminiClientError, "503 UNAVAILABLE: The model is overloaded"),
+        ],
+    )
+    def test_generate_content_classifies_api_errors_by_status(
+        self, mock_genai, code, status, expected_error, expected_message, valid_config
+    ):
+        """An SDK error is classified by its HTTP status, so an overloaded model is not reported as missing."""
+        api_error = errors.APIError(
+            code, {"error": {"code": code, "status": status, "message": "The model is overloaded"}}
+        )
+        mock_genai.Client.return_value.models.generate_content.side_effect = api_error
+
+        client = GeminiClient(valid_config)
+
+        with pytest.raises(expected_error, match=expected_message) as raised:
+            client._generate_content_with_validation("Test prompt")
+        assert type(raised.value) is expected_error
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_close_closes_the_sdk_client(self, mock_genai, valid_config):
+        """Closing the reviewer's client releases the SDK's connection pool."""
+        client = GeminiClient(valid_config)
+
+        client.close()
+
+        mock_genai.Client.return_value.close.assert_called_once()
+
+    @patch("gemini_reviewer.gemini_client.genai")
     def test_generate_content_sends_model_prompt_and_json_config(self, mock_genai, valid_config):
         """Each request names the configured model and asks for JSON with the configured sampling."""
-        mock_response = Mock()
-        mock_response.text = "[]"
-        mock_response.candidates = None
         generate_content = mock_genai.Client.return_value.models.generate_content
-        generate_content.return_value = mock_response
+        generate_content.return_value = self._response([types.Part(text="[]")], types.FinishReason.STOP)
 
         client = GeminiClient(valid_config)
         client._generate_content_with_validation("Test prompt")
@@ -803,6 +872,7 @@ class TestGeminiClientAdvanced:
         assert arguments["config"].response_mime_type == "application/json"
         assert arguments["config"].max_output_tokens == valid_config.max_output_tokens
         assert arguments["config"].temperature == valid_config.temperature
+        assert arguments["config"].top_p == valid_config.top_p
 
 
 class TestGeminiClientContextBuilding:
