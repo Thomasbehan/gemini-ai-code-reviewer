@@ -149,6 +149,32 @@ class TestDiffParser:
         # The new name should be the path
         assert "new_name.py" in diff_file.file_info.path or "old_name.py" in diff_file.file_info.path
 
+    WELL_FORMED_RENAME_DIFF = (
+        "diff --git a/old_name.py b/new_name.py\n"
+        "similarity index 80%\n"
+        "rename from old_name.py\n"
+        "rename to new_name.py\n"
+        "--- a/old_name.py\n"
+        "+++ b/new_name.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " import os\n"
+        "-value = 1\n"
+        "+value = 2\n"
+    )
+
+    @pytest.mark.parametrize(
+        ("diff_content", "expected_renamed"),
+        [(SIMPLE_DIFF, False), (WELL_FORMED_RENAME_DIFF, True)],
+    )
+    def test_unidiff_parser_converts_files_itself(self, diff_content, expected_renamed):
+        """The unidiff parser converts a file without leaving it to the manual parser."""
+        parser = DiffParser()
+
+        converted_files = parser._parse_with_unidiff(diff_content)
+
+        assert len(converted_files) == 1
+        assert converted_files[0].file_info.is_renamed_file is expected_renamed
+
     def test_parse_multi_hunk_diff(self):
         """Test parsing a diff with multiple hunks."""
         parser = DiffParser()
