@@ -10,7 +10,8 @@ import logging
 import re
 from typing import Any, Optional
 
-import google.generativeai as genai
+from google import genai
+from google.genai import errors, types
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from .config import GeminiConfig, ReviewConfig
@@ -38,6 +39,13 @@ class TokenLimitExceededError(GeminiClientError):
     pass
 
 
+# What the retired SDK's transport gave every call, kept: a ten-minute deadline,
+# and a retry of 503 "model is overloaded" before the caller sees it. 429 is left
+# to the tenacity retries on the calling methods, so the two do not multiply.
+REQUEST_TIMEOUT_MILLISECONDS = 600_000
+UNAVAILABLE_RETRY_ATTEMPTS = 5
+
+
 class GeminiClient:
     """Gemini AI client with retry logic and comprehensive error handling."""
 
@@ -47,20 +55,25 @@ class GeminiClient:
         self.review_config = review_config
 
         try:
-            genai.configure(api_key=config.api_key)
-            self._model = genai.GenerativeModel(config.model_name)
+            self._client = genai.Client(
+                api_key=config.api_key,
+                http_options=types.HttpOptions(
+                    timeout=REQUEST_TIMEOUT_MILLISECONDS,
+                    retry_options=types.HttpRetryOptions(attempts=UNAVAILABLE_RETRY_ATTEMPTS, http_status_codes=[503]),
+                ),
+            )
             logger.info(f"Initialized Gemini client with model: {config.model_name}")
         except Exception as e:
             logger.error(f"Failed to initialize Gemini client: {str(e)}")
             raise GeminiClientError(f"Failed to initialize Gemini client: {str(e)}")
 
-        self._generation_config = {
-            "max_output_tokens": config.max_output_tokens,
-            "temperature": config.temperature,
-            "top_p": config.top_p,
+        self._generation_config = types.GenerateContentConfig(
+            max_output_tokens=config.max_output_tokens,
+            temperature=config.temperature,
+            top_p=config.top_p,
             # Force the model to emit JSON only, reducing chances of conversational wrappers
-            "response_mime_type": "application/json",
-        }
+            response_mime_type="application/json",
+        )
 
         # Statistics tracking
         self._total_requests = 0
@@ -173,27 +186,35 @@ class GeminiClient:
             logger.warning(f"Failed to generate reply to review thread: {e}")
             return {"reply": "", "resolved": False}
 
+    @staticmethod
+    def _finish_reason_name(finish_reason: Any) -> str | None:
+        """Return a finish reason as its name ("STOP", "SAFETY", ...), whether the SDK gave an enum or a string."""
+        if finish_reason is None:
+            return None
+        return str(getattr(finish_reason, "name", finish_reason))
+
     def _generate_content_with_validation(self, prompt: str) -> str:
         """Generate content with validation and error handling."""
         logger.info("Sending request to Gemini API...")
 
         try:
-            response = self._model.generate_content(prompt, generation_config=self._generation_config)
+            response = self._client.models.generate_content(
+                model=self.config.model_name, contents=prompt, config=self._generation_config
+            )
 
             if not response:
                 raise GeminiClientError("Empty response from Gemini API")
 
             # Check if response has valid parts before accessing text
-            # finish_reason values: 1=STOP (normal), 2=MAX_TOKENS, 3=SAFETY, 4=RECITATION, 5=OTHER
+            # finish_reason is the SDK's FinishReason enum: STOP (normal), MAX_TOKENS, SAFETY, RECITATION, ...
             if hasattr(response, "candidates") and response.candidates:
                 candidate = response.candidates[0]
-                finish_reason = getattr(candidate, "finish_reason", None)
+                finish_reason = self._finish_reason_name(getattr(candidate, "finish_reason", None))
 
                 # If content was filtered (safety/recitation), return empty result with warning
-                if finish_reason in [3, 4]:  # SAFETY or RECITATION
-                    reason_name = "SAFETY" if finish_reason == 3 else "RECITATION"
+                if finish_reason in ("SAFETY", "RECITATION"):
                     logger.warning(
-                        f"Gemini API response filtered due to {reason_name} settings (finish_reason={finish_reason}). "
+                        f"Gemini API response filtered due to {finish_reason} settings. "
                         "This is expected for some code patterns and does not indicate an error. "
                         "Returning empty review for this hunk."
                     )
@@ -201,8 +222,13 @@ class GeminiClient:
 
                 # If response was truncated (MAX_TOKENS), log warning but let partial text through
                 # so existing recovery logic (_recover_json_list_from_objects, _repair_truncated_json) can handle it
-                if finish_reason == 2:  # MAX_TOKENS
-                    logger.warning("Response truncated due to max_output_tokens limit — attempting partial parse")
+                if finish_reason == "MAX_TOKENS":
+                    usage = getattr(response, "usage_metadata", None)
+                    logger.warning(
+                        "Response truncated due to max_output_tokens limit "
+                        f"(thinking tokens: {getattr(usage, 'thoughts_token_count', None)}, "
+                        f"answer tokens: {getattr(usage, 'candidates_token_count', None)}) — attempting partial parse"
+                    )
 
                 # Check if there are valid parts in the response
                 if not hasattr(candidate, "content") or not candidate.content or not candidate.content.parts:
@@ -216,9 +242,18 @@ class GeminiClient:
                 logger.warning("Response object has no text attribute. Returning empty review.")
                 return "[]"
 
-            response_text = response.text.strip()
+            # The SDK gives text as None, not an error, for a blocked prompt (no candidates)
+            # and for a candidate whose parts hold no text (a truncated thinking-only answer).
+            response_text = (response.text or "").strip()
             if not response_text:
-                logger.warning("Empty response text from Gemini API. Returning empty review.")
+                if not response.candidates:
+                    block_reason = getattr(getattr(response, "prompt_feedback", None), "block_reason", None)
+                    logger.warning(
+                        f"Gemini API returned no candidates (prompt block reason: {self._finish_reason_name(block_reason)}). "
+                        "Returning empty review."
+                    )
+                else:
+                    logger.warning("Empty response text from Gemini API. Returning empty review.")
                 return "[]"
 
             logger.debug(f"Received response (length: {len(response_text)})")
@@ -234,21 +269,22 @@ class GeminiClient:
 
             return response_text
 
+        except errors.APIError as e:
+            # The SDK's own errors carry the HTTP status: classify by it, never by message text.
+            if e.code == 429:
+                logger.warning("Gemini API rate limit or quota exceeded")
+                raise GeminiClientError("API rate limit exceeded")
+            if e.code == 404:
+                raise ModelNotAvailableError(f"Model {self.config.model_name} not available")
+            logger.error(f"Gemini API error {e.code} {e.status}: {e.message}")
+            raise GeminiClientError(f"Gemini API error {e.code} {e.status}: {e.message}")
         except Exception as e:
             error_msg = str(e).lower()
-
-            # Check if this is the specific "response.text requires valid Part" error
-            if "response.text" in error_msg and "valid" in error_msg and "part" in error_msg:
-                logger.warning(
-                    "Response filtered by Gemini API (likely safety/content policy). "
-                    "This is expected for some code patterns. Returning empty review for this hunk."
-                )
-                return "[]"
 
             if "quota" in error_msg or "rate limit" in error_msg:
                 logger.warning("Gemini API rate limit or quota exceeded")
                 raise GeminiClientError("API rate limit exceeded")
-            elif "not found" in error_msg or "model" in error_msg:
+            elif "not found" in error_msg:
                 raise ModelNotAvailableError(f"Model {self.config.model_name} not available")
             elif "token" in error_msg and "limit" in error_msg:
                 raise TokenLimitExceededError("Token limit exceeded")
@@ -953,8 +989,8 @@ class GeminiClient:
         """Test connection to Gemini API."""
         try:
             test_prompt = "Respond with 'OK' if you can read this message."
-            response = self._model.generate_content(test_prompt)
-            return response and hasattr(response, "text") and response.text.strip()
+            response = self._client.models.generate_content(model=self.config.model_name, contents=test_prompt)
+            return bool(response and (response.text or "").strip())
         except Exception as e:
             logger.error(f"Connection test failed: {str(e)}")
             return False
@@ -967,4 +1003,5 @@ class GeminiClient:
 
     def close(self):
         """Clean up resources."""
+        self._client.close()
         logger.debug("Gemini client closed")

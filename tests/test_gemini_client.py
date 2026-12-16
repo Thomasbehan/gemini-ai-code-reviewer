@@ -6,6 +6,7 @@ import json
 from unittest.mock import Mock, patch
 
 import pytest
+from google.genai import errors, types
 
 from gemini_reviewer.config import GeminiConfig
 from gemini_reviewer.gemini_client import (
@@ -87,12 +88,16 @@ class TestGeminiClient:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_init(self, mock_genai, valid_config):
         """Test GeminiClient initialization."""
-        mock_genai.configure = Mock()
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
 
         client = GeminiClient(valid_config)
 
-        mock_genai.configure.assert_called_once_with(api_key=valid_config.api_key)
+        mock_genai.Client.assert_called_once()
+        arguments = mock_genai.Client.call_args.kwargs
+        assert arguments["api_key"] == valid_config.api_key
+        assert arguments["http_options"].timeout == 600_000
+        assert arguments["http_options"].retry_options.attempts == 5
+        assert arguments["http_options"].retry_options.http_status_codes == [503]
         assert client.config == valid_config
 
     @patch("gemini_reviewer.gemini_client.genai")
@@ -104,7 +109,7 @@ class TestGeminiClient:
         # Set up candidates properly so the code doesn't fail
         mock_response.candidates = None  # No candidates = skip that check
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         result = client.test_connection()
@@ -117,7 +122,7 @@ class TestGeminiClient:
         """Test failed connection test."""
         mock_model = Mock()
         mock_model.generate_content.side_effect = Exception("Connection failed")
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         result = client.test_connection()
@@ -144,7 +149,7 @@ class TestGeminiClient:
         # Set up response to not have candidates to skip that check path
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         prompt = "Review this code"
@@ -161,7 +166,7 @@ class TestGeminiClient:
         mock_response.text = json.dumps({"reviews": []})
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
 
@@ -177,7 +182,7 @@ class TestGeminiClient:
         mock_response.text = "Not valid JSON"
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
 
@@ -188,7 +193,7 @@ class TestGeminiClient:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_get_statistics(self, mock_genai, valid_config):
         """Test getting client statistics."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
 
         client = GeminiClient(valid_config)
         stats = client.get_statistics()
@@ -200,7 +205,7 @@ class TestGeminiClient:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_close(self, mock_genai, valid_config):
         """Test client cleanup."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
 
         client = GeminiClient(valid_config)
         client.close()  # Should not raise
@@ -217,7 +222,7 @@ class TestJSONParsing:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_parse_valid_json_with_code_blocks(self, mock_genai, valid_config):
         """Test parsing JSON wrapped in markdown code blocks."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         response_text = """
@@ -236,7 +241,7 @@ class TestJSONParsing:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_parse_truncated_json(self, mock_genai, valid_config):
         """Test parsing truncated JSON response."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         truncated_json = '{"reviews": [{"lineNumber": 1, "reviewComment": "Test"'
@@ -248,7 +253,7 @@ class TestJSONParsing:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_extract_json_from_text(self, mock_genai, valid_config):
         """Test extracting JSON from mixed text."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         mixed_text = """
@@ -265,7 +270,7 @@ That's all!
     @patch("gemini_reviewer.gemini_client.genai")
     def test_repair_json(self, mock_genai, valid_config):
         """Test JSON repair functionality."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         broken_json = '{"reviews": [{"lineNumber": 1, "reviewComment": "Test"'
@@ -286,7 +291,7 @@ class TestAIResponseConversion:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_convert_valid_response(self, mock_genai, valid_config):
         """Test converting valid response data."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         response_data = {
@@ -307,7 +312,7 @@ class TestAIResponseConversion:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_convert_minimal_response(self, mock_genai, valid_config):
         """Test converting minimal response data."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         response_data = {
@@ -324,7 +329,7 @@ class TestAIResponseConversion:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_convert_invalid_response(self, mock_genai, valid_config):
         """Test converting invalid response data."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         # Missing required fields
@@ -337,7 +342,7 @@ class TestAIResponseConversion:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_convert_with_fix_code(self, mock_genai, valid_config):
         """Test converting response with fix code."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         response_data = {
@@ -388,7 +393,7 @@ class TestPromptBuilding:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_build_prompt(self, mock_genai, valid_config, sample_hunk, sample_context):
         """Test building the analysis prompt."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         prompt = client._create_analysis_prompt(sample_hunk, sample_context, "Review template")
@@ -399,7 +404,7 @@ class TestPromptBuilding:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_build_prompt_with_full_file(self, mock_genai, valid_config, sample_hunk):
         """Test building prompt with full file content."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         pr = PRDetails("owner", "repo", 1, "Title", "Desc")
@@ -418,7 +423,7 @@ class TestPromptBuilding:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_build_prompt_with_related_files(self, mock_genai, valid_config, sample_hunk):
         """Test building prompt with related files."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         pr = PRDetails("owner", "repo", 1, "Title", "Desc")
@@ -469,7 +474,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_init_failure(self, mock_genai, valid_config):
         """Test handling initialization failure."""
-        mock_genai.configure.side_effect = Exception("API key invalid")
+        mock_genai.Client.side_effect = Exception("API key invalid")
 
         with pytest.raises(GeminiClientError):
             GeminiClient(valid_config)
@@ -477,7 +482,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_analyze_empty_hunk(self, mock_genai, valid_config, sample_context):
         """Test analyzing empty hunk."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         empty_hunk = HunkInfo(
@@ -496,7 +501,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_analyze_none_hunk(self, mock_genai, valid_config, sample_context):
         """Test analyzing None hunk."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         result = client.analyze_code_hunk(None, sample_context, "Review")
@@ -505,7 +510,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_analyze_invalid_context(self, mock_genai, valid_config, sample_hunk):
         """Test analyzing with invalid context."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         result = client.analyze_code_hunk(sample_hunk, None, "Review")
@@ -514,7 +519,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_analyze_context_no_pr_details(self, mock_genai, valid_config, sample_hunk):
         """Test analyzing with context missing PR details."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         context = AnalysisContext(
@@ -533,7 +538,7 @@ class TestGeminiClientAdvanced:
         mock_response.text = json.dumps({"reviews": []})
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
 
@@ -558,7 +563,7 @@ class TestGeminiClientAdvanced:
 
         mock_model = Mock()
         mock_model.generate_content.side_effect = Exception("API Error")
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
 
@@ -578,7 +583,7 @@ class TestGeminiClientAdvanced:
         mock_response.candidates = [mock_candidate]
 
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         result = client.analyze_code_hunk(sample_hunk, sample_context, "Review")
@@ -588,7 +593,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_parse_priority_variations(self, mock_genai, valid_config):
         """Test parsing different priority values."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         # Test critical priority
@@ -614,7 +619,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_parse_review_with_all_fields(self, mock_genai, valid_config):
         """Test parsing review with all possible fields."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         data = {
@@ -638,7 +643,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_parse_review_missing_line_number(self, mock_genai, valid_config):
         """Test parsing review with missing line number."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         data = {"reviewComment": "No line number"}
@@ -649,7 +654,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_parse_review_missing_comment(self, mock_genai, valid_config):
         """Test parsing review with missing comment."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         data = {"lineNumber": 10}
@@ -660,7 +665,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_extract_json_various_formats(self, mock_genai, valid_config):
         """Test extracting JSON from various formats."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         # JSON with prefix text
@@ -681,7 +686,7 @@ class TestGeminiClientAdvanced:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_repair_json_various_cases(self, mock_genai, valid_config):
         """Test JSON repair for various broken formats."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         # Missing closing brace
@@ -707,7 +712,7 @@ class TestGeminiClientAdvanced:
         mock_response.text = json.dumps({"reviews": []})
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
 
@@ -726,7 +731,7 @@ class TestGeminiClientAdvanced:
         mock_response.text = ""
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
 
@@ -747,13 +752,127 @@ class TestGeminiClientAdvanced:
         mock_response.candidates = [mock_candidate]
 
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         result = client._generate_content_with_validation("Test prompt")
 
-        # Should still return the text even if blocked
-        assert isinstance(result, str)
+        # A filtered response yields an empty review, never the filtered text
+        assert result == "[]"
+
+    @staticmethod
+    def _response(parts, finish_reason):
+        """A response as the SDK builds it, so text, candidates and finish reasons behave as in production."""
+        return types.GenerateContentResponse(
+            candidates=[types.Candidate(content=types.Content(parts=parts), finish_reason=finish_reason)]
+        )
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    @pytest.mark.parametrize("finish_reason", [types.FinishReason.SAFETY, types.FinishReason.RECITATION])
+    def test_generate_content_filtered_finish_reason_enum(self, mock_genai, finish_reason, valid_config):
+        """The SDK reports finish reasons as an enum; a filtered one yields an empty review."""
+        filtered = self._response([types.Part(text='[{"lineNumber": 1, "reviewComment": "filtered"}]')], finish_reason)
+        mock_genai.Client.return_value.models.generate_content.return_value = filtered
+
+        client = GeminiClient(valid_config)
+
+        assert client._generate_content_with_validation("Test prompt") == "[]"
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_generate_content_truncated_finish_reason_keeps_partial_text(self, mock_genai, valid_config):
+        """A MAX_TOKENS response passes its partial text on for the JSON recovery to handle."""
+        truncated = self._response([types.Part(text='[{"lineNumber": 1')], types.FinishReason.MAX_TOKENS)
+        mock_genai.Client.return_value.models.generate_content.return_value = truncated
+
+        client = GeminiClient(valid_config)
+
+        assert client._generate_content_with_validation("Test prompt") == '[{"lineNumber": 1'
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_generate_content_thinking_only_truncation_returns_empty_review(self, mock_genai, valid_config):
+        """A model that spends its whole budget thinking returns parts with no text: an empty review, not a crash."""
+        thinking_only = self._response([types.Part(thought_signature=b"signature")], types.FinishReason.MAX_TOKENS)
+        assert thinking_only.text is None
+        mock_genai.Client.return_value.models.generate_content.return_value = thinking_only
+
+        client = GeminiClient(valid_config)
+
+        assert client._generate_content_with_validation("Test prompt") == "[]"
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_generate_content_blocked_prompt_returns_empty_review_in_one_call(self, mock_genai, valid_config):
+        """A blocked prompt has no candidates and no text; it is not retried."""
+        blocked = types.GenerateContentResponse(
+            prompt_feedback=types.GenerateContentResponsePromptFeedback(block_reason="SAFETY")
+        )
+        assert blocked.text is None
+        generate_content = mock_genai.Client.return_value.models.generate_content
+        generate_content.return_value = blocked
+
+        client = GeminiClient(valid_config)
+
+        assert client._generate_content_with_validation("Test prompt") == "[]"
+        generate_content.assert_called_once()
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_test_connection_false_when_response_has_no_text(self, mock_genai, valid_config):
+        """The connection test reports failure, without raising, when the response carries no text."""
+        mock_genai.Client.return_value.models.generate_content.return_value = types.GenerateContentResponse()
+
+        client = GeminiClient(valid_config)
+
+        assert client.test_connection() is False
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    @pytest.mark.parametrize(
+        ("code", "status", "expected_error", "expected_message"),
+        [
+            (429, "RESOURCE_EXHAUSTED", GeminiClientError, "API rate limit exceeded"),
+            (404, "NOT_FOUND", ModelNotAvailableError, "not available"),
+            (503, "UNAVAILABLE", GeminiClientError, "503 UNAVAILABLE: The model is overloaded"),
+        ],
+    )
+    def test_generate_content_classifies_api_errors_by_status(
+        self, mock_genai, code, status, expected_error, expected_message, valid_config
+    ):
+        """An SDK error is classified by its HTTP status, so an overloaded model is not reported as missing."""
+        api_error = errors.APIError(
+            code, {"error": {"code": code, "status": status, "message": "The model is overloaded"}}
+        )
+        mock_genai.Client.return_value.models.generate_content.side_effect = api_error
+
+        client = GeminiClient(valid_config)
+
+        with pytest.raises(expected_error, match=expected_message) as raised:
+            client._generate_content_with_validation("Test prompt")
+        assert type(raised.value) is expected_error
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_close_closes_the_sdk_client(self, mock_genai, valid_config):
+        """Closing the reviewer's client releases the SDK's connection pool."""
+        client = GeminiClient(valid_config)
+
+        client.close()
+
+        mock_genai.Client.return_value.close.assert_called_once()
+
+    @patch("gemini_reviewer.gemini_client.genai")
+    def test_generate_content_sends_model_prompt_and_json_config(self, mock_genai, valid_config):
+        """Each request names the configured model and asks for JSON with the configured sampling."""
+        generate_content = mock_genai.Client.return_value.models.generate_content
+        generate_content.return_value = self._response([types.Part(text="[]")], types.FinishReason.STOP)
+
+        client = GeminiClient(valid_config)
+        client._generate_content_with_validation("Test prompt")
+
+        generate_content.assert_called_once()
+        arguments = generate_content.call_args.kwargs
+        assert arguments["model"] == valid_config.model_name
+        assert arguments["contents"] == "Test prompt"
+        assert arguments["config"].response_mime_type == "application/json"
+        assert arguments["config"].max_output_tokens == valid_config.max_output_tokens
+        assert arguments["config"].temperature == valid_config.temperature
+        assert arguments["config"].top_p == valid_config.top_p
 
 
 class TestGeminiClientContextBuilding:
@@ -780,7 +899,7 @@ class TestGeminiClientContextBuilding:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_context_with_project_context(self, mock_genai, valid_config, sample_hunk):
         """Test context building with project context."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         pr = PRDetails("owner", "repo", 1, "Title", "Desc")
@@ -797,7 +916,7 @@ class TestGeminiClientContextBuilding:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_context_with_change_summary(self, mock_genai, valid_config, sample_hunk):
         """Test context building with change summary."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         pr = PRDetails("owner", "repo", 1, "Title", "Desc")
@@ -814,7 +933,7 @@ class TestGeminiClientContextBuilding:
     @patch("gemini_reviewer.gemini_client.genai")
     def test_context_with_all_changed_files(self, mock_genai, valid_config, sample_hunk):
         """Test context building with all changed files."""
-        mock_genai.GenerativeModel = Mock()
+        mock_genai.Client = Mock()
         client = GeminiClient(valid_config)
 
         pr = PRDetails("owner", "repo", 1, "Title", "Desc")
@@ -845,7 +964,7 @@ class TestGeminiClientFollowUp:
         mock_response.text = json.dumps({"status": "resolved", "newIssues": []})
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
 
@@ -870,7 +989,7 @@ class TestGeminiClientTokenManagement:
         """Test basic token counting."""
         mock_model = Mock()
         mock_model.count_tokens.return_value = Mock(total_tokens=100)
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         if hasattr(client, "count_tokens"):
@@ -881,7 +1000,7 @@ class TestGeminiClientTokenManagement:
     def test_estimate_cost(self, mock_genai, valid_config):
         """Test cost estimation."""
         mock_model = Mock()
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         if hasattr(client, "estimate_cost"):
@@ -901,7 +1020,7 @@ class TestGeminiClientPromptBuilding:
     def test_build_review_prompt_minimal(self, mock_genai, valid_config):
         """Test building review prompt with minimal input."""
         mock_model = Mock()
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         if hasattr(client, "_build_review_prompt"):
@@ -912,7 +1031,7 @@ class TestGeminiClientPromptBuilding:
     def test_build_review_prompt_with_context(self, mock_genai, valid_config):
         """Test building review prompt with full context."""
         mock_model = Mock()
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         context = {"file_path": "test.py", "language": "python", "pr_title": "Add feature"}
@@ -933,7 +1052,7 @@ class TestGeminiClientBatchProcessing:
     def test_batch_analyze_empty_list(self, mock_genai, valid_config):
         """Test batch analysis with empty list."""
         mock_model = Mock()
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         if hasattr(client, "batch_analyze"):
@@ -948,7 +1067,7 @@ class TestGeminiClientBatchProcessing:
         mock_response.text = '{"comments": []}'
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         if hasattr(client, "batch_analyze"):
@@ -968,7 +1087,7 @@ class TestGeminiClientCaching:
     def test_cache_hit(self, mock_genai, valid_config):
         """Test cache hit scenario."""
         mock_model = Mock()
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         if hasattr(client, "_cache") and hasattr(client, "_get_cached"):
@@ -981,7 +1100,7 @@ class TestGeminiClientCaching:
     def test_cache_miss(self, mock_genai, valid_config):
         """Test cache miss scenario."""
         mock_model = Mock()
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
 
         client = GeminiClient(valid_config)
         if hasattr(client, "_cache") and hasattr(client, "_get_cached"):
@@ -1003,18 +1122,18 @@ class TestVerifyFindings:
         mock_response.text = text
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
         return GeminiClient(valid_config)
 
     def test_empty_findings_returns_empty(self, valid_config):
         with patch("gemini_reviewer.gemini_client.genai") as mock_genai:
-            mock_genai.GenerativeModel.return_value = Mock()
+            mock_genai.Client.return_value = Mock()
             client = GeminiClient(valid_config)
             assert client.verify_findings("some diff", []) == []
 
     def test_no_diff_keeps_all(self, valid_config):
         with patch("gemini_reviewer.gemini_client.genai") as mock_genai:
-            mock_genai.GenerativeModel.return_value = Mock()
+            mock_genai.Client.return_value = Mock()
             client = GeminiClient(valid_config)
             assert client.verify_findings("", ["a", "b"]) == [1, 2]
 
@@ -1055,7 +1174,7 @@ class TestRespondToReply:
         mock_response.text = text
         mock_response.candidates = None
         mock_model.generate_content.return_value = mock_response
-        mock_genai.GenerativeModel.return_value = mock_model
+        mock_genai.Client.return_value.models = mock_model
         return GeminiClient(valid_config)
 
     @patch("gemini_reviewer.gemini_client.genai")

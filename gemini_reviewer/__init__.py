@@ -10,7 +10,7 @@ __author__ = "truongnh1992"
 __description__ = "AI-powered code review system using Google's Gemini AI"
 
 # To keep package import lightweight (so modules like `prompts` can be imported
-# without optional heavy dependencies like `requests` or `google.generativeai`),
+# without optional heavy dependencies like `requests` or `google.genai`),
 # we avoid importing submodules at package import time. Instead, we expose a
 # lazy attribute loader that imports on first access.
 

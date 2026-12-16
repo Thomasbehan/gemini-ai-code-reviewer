@@ -54,7 +54,7 @@ jobs:
           echo "Base SHA: ${{ github.event.pull_request.base.sha }}"
 
       - name: Checkout Repo
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -68,7 +68,7 @@ jobs:
         with:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-3.8-flash # Optional, default is `gemini-3.8-flash`
+          GEMINI_MODEL: gemini-4-neon # Optional, default is `gemini-4-neon`
           EXCLUDE: "*.md,*.txt,package-lock.json,*.yml,*.yaml"
           SYSTEM_PROMPT: | # Optional: Custom system prompt for code reviews
             Review the code with the following guidelines:
@@ -105,7 +105,7 @@ jobs:
           echo "Repository: ${{ github.repository }}"
 
       - name: Checkout Repo
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -122,7 +122,7 @@ jobs:
         with:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-3.8-flash # Optional, default is `gemini-3.8-flash`
+          GEMINI_MODEL: gemini-4-neon # Optional, default is `gemini-4-neon`
           EXCLUDE: "*.md,*.txt,package-lock.json,*.yml,*.yaml"
           SYSTEM_PROMPT: | # Optional: Custom system prompt for code reviews
             Review the code with the following guidelines:
@@ -155,7 +155,7 @@ jobs:
   gemini-thread-reply:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -191,7 +191,7 @@ Example usage in workflow inputs (maps to env):
     REVIEW_PRIORITY_THRESHOLD: high
     REVIEW_MODE: lenient
 ```
-- **GEMINI_MODEL**: The Gemini model to use for code review (default: `gemini-3.8-flash`)
+- **GEMINI_MODEL**: The Gemini model to use for code review (default: `gemini-4-neon`)
   - Flash models offer speed and multimodal capabilities suited to a wide variety of tasks, including code review.
   - Pro models offer longer context windows and stronger reasoning for complex reviews.
   - For detailed information about available models, refer to [Gemini models](https://ai.google.dev/gemini-api/docs/models/gemini).
